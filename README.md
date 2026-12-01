@@ -63,8 +63,8 @@ manza 1.x.
 | `Manza.Invoices` | list, get, create, update (`"account_id"` required on create; `"generate_payment_link"` on both), send, mark as paid, cancel, credit note, delete |
 | `Manza.PaymentLinks` | `list/2`, `get/2`, `create/2`, `cancel/2` |
 | `Manza.CheckoutSessions` | `create/2`, `get/2` |
-| `Manza.WebhookEndpoints` | CRUD, enable/disable, test, regenerate secret, `retry_failed/2` (202 `{"status" => "queued", "count"}`: failed deliveries of the last 7 days) |
-| `Manza.WebhookDeliveries` | `list/3` (an endpoint's deliveries; `:status` `failed`, `pending` or `succeeded`), `get/2` (adds `payload` and `response_body`), `retry/2` (202; a delivery that has not failed is a `:validation` error, `state_error`) |
+| `Manza.WebhookEndpoints` | CRUD, enable/disable, test, regenerate secret, `retry_failed/2` (202 `%{"status" => "queued", "count" => n}`: failed deliveries of the last 7 days) |
+| `Manza.WebhookDeliveries` | `list/3` (an endpoint's deliveries; `:status` `failed`, `pending` or `succeeded`), `get/2` (adds `payload` and `response_body`), `retry/2` (202 `%{"delivery_id" => id, "status" => "queued"}`; a delivery that has not failed is a `:validation` error, `state_error`) |
 | `Manza.WebhookListeners` (beta) | `create/2`, `close/2`, `stream/4`: listen sessions, below |
 | `Manza.Beneficiaries` | `list/2`, `get/2`, `create/2`, `list_external_accounts/3`, `get_external_account/3` (`"trusted"` once a trusted payee), `create_external_account/3` |
 | `Manza.PayeeTrustRequests` | `create/2` (`external_account_ids`), `get/2` |
@@ -136,7 +136,7 @@ connect (`%Manza.Error{}` with the kind of its status: `:forbidden` for the API'
 which also answers a reconnect to an expired session, `:authentication` for a 401, and
 on the first connect `:rate_limit` or `:server` too), on a first connect that fails
 (`%Manza.ConnectionError{}`), and on a malformed frame. The stream is read on the
-client's base URL (an absolute `stream_url` gives only its path), so the key never
+client's base URL (an absolute `stream_url` gives only its path and query), so the key never
 leaves the API host. An exception raised by the callback propagates.
 
 ## Machine-authorized transfers

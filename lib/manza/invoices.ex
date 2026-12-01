@@ -56,9 +56,10 @@ defmodule Manza.Invoices do
   `{:error, %Manza.Error{kind: :plan_limit_reached}}`. A `reference` over 64
   characters returns a 422 `:validation` error with `param` `"reference"`.
 
-  A key holding `invoices:auto_approve` gets the invoice `approved` at once;
-  with a `send_to_email` it is also sent (`sent`, `sent_at` set), without one
-  it stays `approved` with `sent_at` `nil`.
+  A key holding `invoices:auto_approve` gets the invoice (or a credit note
+  made with `credit_note/2`) `approved` at once; with a `send_to_email` it is
+  also sent (`sent`, `sent_at` set), without one it stays `approved` with
+  `sent_at` `nil`.
   """
   @spec create(Client.t(), map()) :: {:ok, Manza.Response.t()} | {:error, Exception.t()}
   def create(client, attributes) do
@@ -118,7 +119,8 @@ defmodule Manza.Invoices do
   a `:validation` error), and its `status` is one of `draft`,
   `pending_approval`, `declined`, `approved`, `sent` or `cancelled`.
   Cancelling one in `pending_approval` returns a 422 `:validation` error
-  (`type` `"state_error"`).
+  (`type` `"state_error"`). With `invoices:auto_approve` and no
+  `send_to_email` it is `approved` with `sent_at` `nil` (see `create/2`).
   """
   @spec credit_note(Client.t(), String.t()) ::
           {:ok, Manza.Response.t()} | {:error, Exception.t()}

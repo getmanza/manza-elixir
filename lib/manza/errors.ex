@@ -108,11 +108,12 @@ defmodule Manza.Error do
   @doc """
   Whether the error is a 403 of `type` `"entity_restricted"`: staff keep the
   entity read-only and every endpoint refuses until they lift it. Its `kind`
-  stays `:forbidden`.
+  stays `:forbidden`. Takes any error a resource call returns
+  (`Manza.ConnectionError` and `Manza.ConfigurationError` are `false`).
   """
-  @spec entity_restricted?(t()) :: boolean()
+  @spec entity_restricted?(Exception.t()) :: boolean()
   def entity_restricted?(%__MODULE__{status: 403, type: "entity_restricted"}), do: true
-  def entity_restricted?(%__MODULE__{}), do: false
+  def entity_restricted?(_error), do: false
 
   defp fallback_message(_status, true, _entity_restricted?), do: "Plan limit reached"
   defp fallback_message(_status, _plan_limit?, true), do: "Entity is restricted"

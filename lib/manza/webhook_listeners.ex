@@ -33,7 +33,7 @@ defmodule Manza.WebhookListeners do
   201 `%{"id", "events", "authorizer", "expires_at", "stream_url",
   "signing_secret"}`. The session lasts 12 hours; `signing_secret` is the
   key's listen secret, the same on every session of that key. An unknown
-  event or a tenth open session returns a `:validation` error (`param`
+  event or an eleventh open session (an entity holds at most 10) returns a `:validation` error (`param`
   `"events"`), more than 10 creates a minute a `:rate_limit` error, and a
   missing scope a `:forbidden` error (`type` `"insufficient_scope"`).
 

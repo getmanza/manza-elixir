@@ -260,6 +260,11 @@ defmodule Manza.ClientTest do
       refute Manza.Error.entity_restricted?(error)
     end
 
+    test "entity_restricted? is false for a transport or configuration error" do
+      refute Manza.Error.entity_restricted?(%Manza.ConnectionError{message: "refused"})
+      refute Manza.Error.entity_restricted?(%Manza.ConfigurationError{message: "bad"})
+    end
+
     test "entity_restricted on another status is not entity_restricted?" do
       error =
         error_for(422, %{"type" => "entity_restricted", "message" => "Entity is restricted"})

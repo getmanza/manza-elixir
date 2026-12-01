@@ -5,7 +5,7 @@ defmodule Manza.CheckoutSessions do
 
   Responses carry `reversed_amount` (a decimal string: what refunds and
   chargebacks took back) and, once paid, the paying `transaction`, whose
-  `reversals` lists each refund or chargeback (see `Manza.Reversal`).
+  `reversals` field lists each refund or chargeback (see `Manza.Reversal`).
   """
 
   alias Manza.Client

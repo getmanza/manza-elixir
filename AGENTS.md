@@ -50,7 +50,7 @@ Manza.PayeeTrustRequests.create(client, [external_account_id])
 # Webhook deliveries and listen sessions (beta, since 2.1)
 Manza.WebhookDeliveries.list(client, endpoint_id, status: "failed")   # get/2, retry/2; WebhookEndpoints.retry_failed/2
 {:ok, %{body: listener}} = Manza.WebhookListeners.create(client, events: [])
-Manza.WebhookListeners.stream(client, listener, fn event -> ... end)  # {:ok, %Manza.ListenerClosed{}} | {:error, _}
+Manza.WebhookListeners.stream(client, listener, fn _event -> :ok end)  # {:ok, %Manza.ListenerClosed{}} | {:error, _}
 Manza.WebhookListeners.close(client, listener["id"])
 ```
 

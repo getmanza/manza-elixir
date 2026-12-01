@@ -154,6 +154,10 @@ defmodule Manza.WebhookListenerStream do
 
           {:error, _reason} ->
             {:dropped, %{state | last_id: parser.last_id}, delivered?, connected_at}
+
+          # A message on this ref Req does not recognise: skip it.
+          :unknown ->
+            consume(state, response, parser, delivered?, connected_at)
         end
     after
       @read_timeout ->
@@ -210,6 +214,9 @@ defmodule Manza.WebhookListenerStream do
 
           {:error, _reason} ->
             acc
+
+          :unknown ->
+            read_all(response, acc)
         end
     after
       @read_timeout -> acc
