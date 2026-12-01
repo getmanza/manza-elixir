@@ -2,6 +2,10 @@ defmodule Manza.CheckoutSessions do
   @moduledoc """
   One-off hosted checkout sessions. No list, update, or delete; sessions are
   created and inspected by id.
+
+  Responses carry `reversed_amount` (a decimal string: what refunds and
+  chargebacks took back) and, once paid, the paying `transaction`, whose
+  `reversals` field lists each refund or chargeback (see `Manza.Reversal`).
   """
 
   alias Manza.Client

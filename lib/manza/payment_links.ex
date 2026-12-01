@@ -1,5 +1,9 @@
 defmodule Manza.PaymentLinks do
-  @moduledoc "Standalone payment links (not attached to an invoice)."
+  @moduledoc """
+  Standalone payment links (not attached to an invoice). Responses carry
+  `reversed_amount`, a decimal string: what refunds and chargebacks took back
+  from the link's payments.
+  """
 
   alias Manza.Client
 

@@ -8,6 +8,7 @@ defmodule Manza.ResourcesTest do
   import Manza.Test.FixtureIDs, only: [fixture_id: 1]
 
   alias Manza.Test.CassetteReplay
+  alias Manza.Test.SseStubServer
 
   test "entity get" do
     client = CassetteReplay.replay_client(["entity/get"])
@@ -66,7 +67,9 @@ defmodule Manza.ResourcesTest do
     end
 
     # Fixed dates keep the recorded body stable. Each create cassette loads on
-    # its own: they share method + URI.
+    # its own: they share method + URI. With a key holding
+    # invoices:auto_approve and no send_to_email the API answers `approved`
+    # with sent_at nil (since 2.1); the fixture key does not hold it.
     test "create is paid into the account and asks for a payment link" do
       client = CassetteReplay.replay_client(["invoices/create"])
 
@@ -75,8 +78,8 @@ defmodule Manza.ResourcesTest do
                  "customer_id" => fixture_id("MANZA_FIXTURE_CUSTOMER_ID"),
                  "account_id" => fixture_id("MANZA_FIXTURE_ACCOUNT_ID"),
                  "currency_code" => "MAD",
-                 "issue_date" => "2026-11-14",
-                 "due_date" => "2026-12-14",
+                 "issue_date" => "2026-12-01",
+                 "due_date" => "2026-12-31",
                  "generate_payment_link" => true,
                  "items" => [
                    %{
@@ -148,6 +151,33 @@ defmodule Manza.ResourcesTest do
       assert error.message =~ "generate_payment_link"
     end
 
+    # A reference holds at most 64 characters; a longer one is refused and
+    # nothing is created (since 2.1).
+    test "create with a reference over 64 characters is a validation error on reference" do
+      client = CassetteReplay.replay_client(["invoices/create_long_reference"])
+
+      assert {:error, %Manza.Error{} = error} =
+               Manza.Invoices.create(client, %{
+                 "customer_id" => fixture_id("MANZA_FIXTURE_CUSTOMER_ID"),
+                 "account_id" => fixture_id("MANZA_FIXTURE_ACCOUNT_ID"),
+                 "currency_code" => "MAD",
+                 "issue_date" => "2026-12-01",
+                 "due_date" => "2026-12-31",
+                 "reference" => String.duplicate("R", 65),
+                 "items" => [
+                   %{
+                     "description" => "SDK fixture line",
+                     "quantity" => 1,
+                     "unit_price" => "100.00"
+                   }
+                 ]
+               })
+
+      assert error.kind == :validation
+      assert error.status == 422
+      assert error.param == "reference"
+    end
+
     test "update takes account_id and generate_payment_link" do
       client = CassetteReplay.replay_client(["invoices/update"])
 
@@ -200,6 +230,16 @@ defmodule Manza.ResourcesTest do
              )
   end
 
+  # The payment links get cassette is read-only, so it is shared.
+  test "payment link get passes reversed_amount through" do
+    client = CassetteReplay.replay_client(["payment_links/get"])
+
+    assert {:ok, resp} =
+             Manza.PaymentLinks.get(client, fixture_id("MANZA_FIXTURE_PAYMENT_LINK_ID"))
+
+    assert is_binary(resp.body["reversed_amount"])
+  end
+
   test "checkout sessions" do
     client = CassetteReplay.replay_client(["checkout_sessions/get"])
 
@@ -209,6 +249,17 @@ defmodule Manza.ResourcesTest do
     assert is_binary(resp.body["id"])
   end
 
+  # The fixture session is never paid: its `transaction`, and so
+  # `transaction.reversals`, is nil.
+  test "checkout session get passes reversed_amount through" do
+    client = CassetteReplay.replay_client(["checkout_sessions/get"])
+
+    assert {:ok, resp} =
+             Manza.CheckoutSessions.get(client, fixture_id("MANZA_FIXTURE_CHECKOUT_SESSION_ID"))
+
+    assert is_binary(resp.body["reversed_amount"])
+  end
+
   test "webhook endpoints" do
     client = CassetteReplay.replay_client(["webhook_endpoints/list", "webhook_endpoints/get"])
 
@@ -216,6 +267,204 @@ defmodule Manza.ResourcesTest do
 
     assert {:ok, _resp} =
              Manza.WebhookEndpoints.get(client, fixture_id("MANZA_FIXTURE_WEBHOOK_ID"))
+  end
+
+  describe "webhook endpoints retry_failed" do
+    # The seeded endpoint has no failed delivery yet (one fails only after
+    # ~28h of retries), so this records the answer's shape with count 0.
+    test "answers 202 queued with the count of failed deliveries it queued" do
+      client = CassetteReplay.replay_client(["webhook_endpoints/retry_failed"])
+
+      assert {:ok, resp} =
+               Manza.WebhookEndpoints.retry_failed(client, fixture_id("MANZA_FIXTURE_WEBHOOK_ID"))
+
+      assert resp.status == 202
+      assert resp.body == %{"status" => "queued", "count" => 0}
+    end
+
+    test "on a disabled endpoint is a state_error" do
+      client = CassetteReplay.replay_client(["webhook_endpoints/retry_failed_disabled"])
+
+      assert {:error, %Manza.Error{} = error} =
+               Manza.WebhookEndpoints.retry_failed(
+                 client,
+                 fixture_id("MANZA_FIXTURE_DISABLED_WEBHOOK_ID")
+               )
+
+      assert error.kind == :validation
+      assert error.status == 422
+      assert error.type == "state_error"
+    end
+  end
+
+  # The seed sends a test ping to MANZA_FIXTURE_WEBHOOK_ID (an example.com URL)
+  # and keeps its delivery id. A delivery fails only after its last retry,
+  # about 28h later, so at record time it is pending or succeeded: the retry
+  # cassette records the refusal, not the 202.
+  describe "webhook deliveries" do
+    test "list returns a page of the endpoint's deliveries" do
+      client = CassetteReplay.replay_client(["webhook_deliveries/list"])
+
+      assert {:ok, %Manza.Page{} = page} =
+               Manza.WebhookDeliveries.list(client, fixture_id("MANZA_FIXTURE_WEBHOOK_ID"),
+                 limit: 10
+               )
+
+      delivery =
+        Enum.find(page.data, &(&1["id"] == fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID")))
+
+      assert delivery["endpoint_id"] == fixture_id("MANZA_FIXTURE_WEBHOOK_ID")
+      assert is_binary(delivery["event_type"])
+      assert is_binary(delivery["status"])
+      assert is_integer(delivery["attempts"])
+      assert is_integer(delivery["max_attempts"])
+      refute Map.has_key?(delivery, "payload")
+    end
+
+    test "list with an unknown status is a 400 validation error on status" do
+      client = CassetteReplay.replay_client(["webhook_deliveries/list_invalid_status"])
+
+      assert {:error, %Manza.Error{} = error} =
+               Manza.WebhookDeliveries.list(client, fixture_id("MANZA_FIXTURE_WEBHOOK_ID"),
+                 status: "bounced"
+               )
+
+      assert error.kind == :validation
+      assert error.status == 400
+      assert error.param == "status"
+    end
+
+    test "get returns the delivery with its payload and response body" do
+      client = CassetteReplay.replay_client(["webhook_deliveries/get"])
+      id = fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID")
+
+      assert {:ok, resp} = Manza.WebhookDeliveries.get(client, id)
+
+      assert resp.body["id"] == id
+      assert is_map(resp.body["payload"])
+      assert Map.has_key?(resp.body, "response_body")
+    end
+
+    test "retry on a delivery that has not failed is a state_error" do
+      client = CassetteReplay.replay_client(["webhook_deliveries/retry_not_failed"])
+
+      assert {:error, %Manza.Error{} = error} =
+               Manza.WebhookDeliveries.retry(
+                 client,
+                 fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID")
+               )
+
+      assert error.kind == :validation
+      assert error.status == 422
+      assert error.type == "state_error"
+      assert error.message == "Only failed deliveries can be retried"
+    end
+
+    # A failed delivery cannot be recorded (see above); the request shape and
+    # the 202 body follow getmanza/app spec/requests/api/webhook_deliveries_spec.rb.
+    test "retry posts to the delivery's retry path and returns the queued answer" do
+      bypass = Bypass.open()
+
+      Bypass.expect_once(bypass, "POST", "/api/webhook_deliveries/dlv%201/retry", fn conn ->
+        Plug.Conn.send_resp(conn, 202, ~s({"delivery_id":"dlv 1","status":"queued"}))
+      end)
+
+      client = Manza.new!(api_key: "k", base_url: "http://localhost:#{bypass.port}")
+
+      assert {:ok, resp} = Manza.WebhookDeliveries.retry(client, "dlv 1")
+      assert resp.status == 202
+      assert resp.body == %{"delivery_id" => "dlv 1", "status" => "queued"}
+    end
+  end
+
+  # Listen sessions (beta). There is no list endpoint, so the recording closes
+  # every session it opens in the same cassette. The stream itself is tested
+  # against a local socket in webhook_listener_stream_test.exs.
+  describe "webhook listeners" do
+    test "create opens a listen session with a stream URL and the key's listen secret" do
+      client = CassetteReplay.replay_client(["webhook_listeners/create"])
+
+      assert {:ok, resp} =
+               Manza.WebhookListeners.create(client,
+                 events: ["payment_link.paid"],
+                 authorizer: false
+               )
+
+      assert resp.status == 201
+      assert is_binary(resp.body["id"])
+      assert resp.body["events"] == ["payment_link.paid"]
+      assert resp.body["authorizer"] == false
+      assert is_binary(resp.body["expires_at"])
+      assert is_binary(resp.body["signing_secret"])
+      assert resp.body["stream_url"] =~ ~r{/api/webhook_listeners/stream/.+\z}
+
+      assert {:ok, %{status: 204}} = Manza.WebhookListeners.close(client, resp.body["id"])
+    end
+
+    test "close closes the session" do
+      client = CassetteReplay.replay_client(["webhook_listeners/close"])
+
+      assert {:ok, %{body: %{"id" => id}}} = Manza.WebhookListeners.create(client)
+      assert {:ok, closed} = Manza.WebhookListeners.close(client, id)
+      assert closed.status == 204
+    end
+
+    test "create sends an empty events list (every event) and authorizer false by default" do
+      bypass = Bypass.open()
+
+      Bypass.expect_once(bypass, "POST", "/api/webhook_listeners", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        assert Jason.decode!(body) == %{"events" => [], "authorizer" => false}
+        Plug.Conn.send_resp(conn, 201, "{}")
+      end)
+
+      client = Manza.new!(api_key: "k", base_url: "http://localhost:#{bypass.port}")
+      assert {:ok, %{status: 201}} = Manza.WebhookListeners.create(client)
+    end
+
+    test "names the scope every listen call needs" do
+      assert Manza.WebhookListeners.scope() == "webhook_listeners:write"
+    end
+
+    test "stream reads the stream_url of the create response, as a map, a Response or the URL itself" do
+      closed =
+        SseStubServer.frame(event: "listener_closed", data: %{id: "whl_1", reason: "revoked"})
+
+      server = SseStubServer.start(List.duplicate(SseStubServer.stream([closed]), 3))
+      client = Manza.new!(api_key: "sk_test_stream", base_url: SseStubServer.base_url(server))
+      path = "/api/webhook_listeners/stream/signed-token"
+      response = %Manza.Response{status: 201, body: %{"stream_url" => path}}
+
+      results =
+        for listener <- [%{"stream_url" => path}, response, path] do
+          Manza.WebhookListeners.stream(client, listener, fn _event -> :ok end)
+        end
+
+      assert results ==
+               List.duplicate({:ok, %Manza.ListenerClosed{id: "whl_1", reason: "revoked"}}, 3)
+
+      assert Enum.map(SseStubServer.requests(server), & &1.path) == List.duplicate(path, 3)
+    end
+  end
+
+  test "webhook event and reversal names" do
+    assert Manza.WebhookEvents.payment_link_refunded() == "payment_link.refunded"
+    assert Manza.WebhookEvents.payment_link_charged_back() == "payment_link.charged_back"
+    assert Manza.WebhookEvents.payment_link_dispute_opened() == "payment_link.dispute_opened"
+    assert Manza.WebhookEvents.checkout_session_refunded() == "checkout_session.refunded"
+    assert Manza.WebhookEvents.checkout_session_charged_back() == "checkout_session.charged_back"
+
+    assert Manza.WebhookEvents.checkout_session_dispute_opened() ==
+             "checkout_session.dispute_opened"
+
+    assert {Manza.Reversal.kind_refund(), Manza.Reversal.kind_chargeback()} ==
+             {"refund", "chargeback"}
+
+    assert {Manza.Reversal.status_pending(), Manza.Reversal.status_completed(),
+            Manza.Reversal.status_cancelled()} == {"pending", "completed", "cancelled"}
+
+    assert Manza.Reversal.resolution_won() == "won"
+    assert Manza.WebhookDeliveries.statuses() == ["pending", "succeeded", "failed"]
   end
 
   describe "payments" do
