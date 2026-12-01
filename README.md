@@ -63,7 +63,9 @@ manza 1.x.
 | `Manza.Invoices` | list, get, create, update (`"account_id"` required on create; `"generate_payment_link"` on both), send, mark as paid, cancel, credit note, delete |
 | `Manza.PaymentLinks` | `list/2`, `get/2`, `create/2`, `cancel/2` |
 | `Manza.CheckoutSessions` | `create/2`, `get/2` |
-| `Manza.WebhookEndpoints` | CRUD, enable/disable, test, regenerate secret |
+| `Manza.WebhookEndpoints` | CRUD, enable/disable, test, regenerate secret, `retry_failed/2` (202 `{"status" => "queued", "count"}`: failed deliveries of the last 7 days) |
+| `Manza.WebhookDeliveries` | `list/3` (an endpoint's deliveries; `:status` `failed`, `pending` or `succeeded`), `get/2` (adds `payload` and `response_body`), `retry/2` (202; a delivery that has not failed is a `:validation` error, `state_error`) |
+| `Manza.WebhookListeners` (beta) | `create/2`, `close/2`, `stream/4`: listen sessions, below |
 | `Manza.Beneficiaries` | `list/2`, `get/2`, `create/2`, `list_external_accounts/3`, `get_external_account/3` (`"trusted"` once a trusted payee), `create_external_account/3` |
 | `Manza.PayeeTrustRequests` | `create/2` (`external_account_ids`), `get/2` |
 | `Manza.Payments` | `create/2` (optional `"transfer_method"`: `eft`/`rtc` in South Africa, `standard`/`instant` in Morocco), `get/2` (`"authorization"`: `"status"`, `"refusal_reason"`), `authorize/4`, `decline/4` |
@@ -88,6 +90,54 @@ Manza.Invoices.create(client, %{
 
 Manza.Invoices.update(client, invoice_id, %{"account_id" => account_id, "generate_payment_link" => false})
 ```
+
+`event_type` is an open string. `Manza.WebhookEvents` names the reversal events
+(`payment_link_refunded/0`, `checkout_session_charged_back/0`, …; the
+`*_dispute_opened` ones are South Africa only, and every one is sent only to an
+endpoint that subscribes to it by name). Their `data.reversal`, and each entry of a
+checkout session's `transaction.reversals` (once paid; an unpaid session's
+`transaction` is `nil`), carries open-string `kind`, `status` and `resolution`, with
+the values known today in `Manza.Reversal`. Payment links and checkout sessions carry
+`reversed_amount`.
+
+## Listen sessions (beta)
+
+A copy of the entity's webhook events streamed to a local tool, with no public endpoint
+(what `manza listen` uses). Needs the `webhook_listeners:write` scope
+(`Manza.WebhookListeners.scope/0`); `authorizer: true` also mirrors
+transfer-authorization challenges and needs `transfers:authorize`. Beta: this surface
+may change in a minor release.
+
+```elixir
+# [] = every event; a 12h session
+{:ok, %{body: listener}} = Manza.WebhookListeners.create(client, events: ["payment_link.paid"])
+
+{:ok, %Manza.ListenerClosed{}} =
+  Manza.WebhookListeners.stream(client, listener, fn
+    # id (delivery), event_type, event_id, body (the exact JSON text), stream_id
+    %Manza.ListenerEvent{body: body} ->
+      timestamp = System.system_time(:second)
+      signature = Manza.Webhook.sign(body, timestamp, listener["signing_secret"])
+      # POST body to the local server with X-Manza-Signature / X-Manza-Timestamp
+
+    # reason: closed, revoked or key_changed; the stream ends here
+    %Manza.ListenerClosed{reason: reason} ->
+      IO.puts("listen session #{reason}")
+  end)
+
+Manza.WebhookListeners.close(client, listener["id"])
+```
+
+The stream runs in the calling process and reconnects a dropped connection with
+`Last-Event-ID` (0.5s to 10s backoff, honouring a 429's `Retry-After`), so no frame the
+server still keeps (about 5 minutes) is lost or repeated; pass `last_event_id:` to
+resume after a `stream_id` from an earlier run. It ends with `{:error, _}` on a refused
+connect (`%Manza.Error{}` with the kind of its status: `:forbidden` for the API's 403,
+which also answers a reconnect to an expired session, `:authentication` for a 401, and
+on the first connect `:rate_limit` or `:server` too), on a first connect that fails
+(`%Manza.ConnectionError{}`), and on a malformed frame. The stream is read on the
+client's base URL (an absolute `stream_url` gives only its path), so the key never
+leaves the API host. An exception raised by the callback propagates.
 
 ## Machine-authorized transfers
 
@@ -196,7 +246,9 @@ size is capped at 100 records.
 ## Errors
 
 Non-2xx responses come back as `{:error, %Manza.Error{}}` with `status`,
-`kind` (`:authentication`, `:forbidden`, `:not_found`, `:validation` for 400
+`kind` (`:authentication`, `:forbidden` (`Manza.Error.entity_restricted?/1` is true
+for a 403 of `type` `entity_restricted`, while staff keep the entity read-only),
+`:not_found`, `:validation` for 400
 and any other 422, `:plan_limit_reached` for a 422 whose `type` is
 `plan_limit_reached`, `:conflict` for 409, `:rate_limit`, `:server`, `:api`),
 the API's `type`/`message`/`param`, and the `request_id`. Rate limits carry

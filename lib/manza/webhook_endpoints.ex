@@ -60,6 +60,20 @@ defmodule Manza.WebhookEndpoints do
     Client.post(client, Client.encode_path(["api/webhook_endpoints", id, "enable"]))
   end
 
+  @doc """
+  Calls `POST /api/webhook_endpoints/:id/retry_failed`.
+
+  Queues the endpoint's failed deliveries of the last 7 days again (at most
+  500): 202 `%{"status" => "queued", "count" => n}`. A disabled endpoint
+  returns a `:validation` error with `type` `"state_error"`. One delivery:
+  `Manza.WebhookDeliveries.retry/2`.
+  """
+  @spec retry_failed(Client.t(), String.t()) ::
+          {:ok, Manza.Response.t()} | {:error, Exception.t()}
+  def retry_failed(client, id) do
+    Client.post(client, Client.encode_path(["api/webhook_endpoints", id, "retry_failed"]))
+  end
+
   @doc "Calls `POST /api/webhook_endpoints/:id/disable`."
   @spec disable(Client.t(), String.t()) :: {:ok, Manza.Response.t()} | {:error, Exception.t()}
   def disable(client, id) do

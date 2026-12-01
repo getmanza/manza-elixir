@@ -231,6 +231,43 @@ defmodule Manza.ClientTest do
       assert {error.limit_kind, error.limit_current, error.limit_max} == {"invoices", 10, 10}
     end
 
+    # The API's body verbatim (getmanza/app app/controllers/api/base_controller.rb),
+    # sent on every endpoint while staff keep the entity read-only. The other
+    # SDKs' EntityRestrictedError, a ForbiddenError subclass: here it stays
+    # kind :forbidden, told apart by its type.
+    test "403 entity_restricted stays :forbidden and is entity_restricted?" do
+      error =
+        error_for(403, %{"type" => "entity_restricted", "message" => "Entity is restricted"})
+
+      assert error.status == 403
+      assert error.kind == :forbidden
+      assert error.type == "entity_restricted"
+      assert error.message == "Entity is restricted"
+      assert Manza.Error.entity_restricted?(error)
+    end
+
+    test "403 entity_restricted without a message gets the API's message" do
+      error = error_for(403, %{"type" => "entity_restricted"})
+
+      assert error.message == "Entity is restricted"
+      assert Manza.Error.entity_restricted?(error)
+    end
+
+    test "any other 403 is a plain :forbidden" do
+      error = error_for(403, %{"type" => "insufficient_scope", "message" => "Missing scope"})
+
+      assert error.kind == :forbidden
+      refute Manza.Error.entity_restricted?(error)
+    end
+
+    test "entity_restricted on another status is not entity_restricted?" do
+      error =
+        error_for(422, %{"type" => "entity_restricted", "message" => "Entity is restricted"})
+
+      assert error.kind == :validation
+      refute Manza.Error.entity_restricted?(error)
+    end
+
     test "plan_limit_reached on another status keeps that status's kind" do
       error =
         error_for(500, %{

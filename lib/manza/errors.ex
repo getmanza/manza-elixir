@@ -6,7 +6,12 @@ defmodule Manza.Error do
   Match on `:kind` instead of subclassing:
 
     * `:authentication` — 401
-    * `:forbidden` — 403
+    * `:forbidden` — 403. One whose `type` is `"entity_restricted"` (since
+      2.1; the other SDKs' `EntityRestrictedError`, a forbidden subclass) means
+      staff keep the entity read-only: every endpoint refuses until they lift
+      it, and retrying does not help. Tell it apart with
+      `entity_restricted?/1`; it stays `:forbidden`, so a `kind: :forbidden`
+      clause still matches it
     * `:not_found` — 404
     * `:validation` — 400 (malformed request) or any other 422
     * `:plan_limit_reached` — 422 whose `type` is `"plan_limit_reached"`
@@ -80,6 +85,7 @@ defmodule Manza.Error do
     payload = if is_map(payload), do: payload, else: %{}
     type = string_or_nil(payload["type"])
     plan_limit? = status == 422 and type == "plan_limit_reached"
+    entity_restricted? = status == 403 and type == "entity_restricted"
 
     %__MODULE__{
       status: status,
@@ -87,7 +93,7 @@ defmodule Manza.Error do
       type: type,
       message:
         string_or_nil(payload["message"]) ||
-          if(plan_limit?, do: "Plan limit reached", else: default_message(status)),
+          fallback_message(status, plan_limit?, entity_restricted?),
       param: string_or_nil(payload["param"]),
       request_id: header_value(headers, "x-request-id"),
       retry_after: retry_after(status, headers),
@@ -98,6 +104,19 @@ defmodule Manza.Error do
       body: if(is_map(body), do: body, else: %{})
     }
   end
+
+  @doc """
+  Whether the error is a 403 of `type` `"entity_restricted"`: staff keep the
+  entity read-only and every endpoint refuses until they lift it. Its `kind`
+  stays `:forbidden`.
+  """
+  @spec entity_restricted?(t()) :: boolean()
+  def entity_restricted?(%__MODULE__{status: 403, type: "entity_restricted"}), do: true
+  def entity_restricted?(%__MODULE__{}), do: false
+
+  defp fallback_message(_status, true, _entity_restricted?), do: "Plan limit reached"
+  defp fallback_message(_status, _plan_limit?, true), do: "Entity is restricted"
+  defp fallback_message(status, _plan_limit?, _entity_restricted?), do: default_message(status)
 
   defp kind_for(401), do: :authentication
   defp kind_for(403), do: :forbidden

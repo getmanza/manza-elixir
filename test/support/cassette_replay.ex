@@ -12,7 +12,8 @@ defmodule Manza.Test.CassetteReplay do
   Load ONE cassette per test when two cassettes share method + URI
   (`payments/authorize` vs `authorize_same_key`, `payments/create` vs
   `create_duplicate` vs `create_invalid_transfer_method`, `invoices/create`
-  vs `create_without_account` vs `create_invalid_generate_payment_link`,
+  vs `create_without_account` vs `create_invalid_generate_payment_link` vs
+  `create_long_reference`, `webhook_listeners/create` vs `close`,
   `beneficiaries/get_external_account` vs `get_external_account_trusted`):
   the first matching interaction wins.
 

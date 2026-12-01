@@ -46,13 +46,19 @@ Manza.Beneficiaries.create(client, attrs)
 Manza.Beneficiaries.list_external_accounts(client, beneficiary_id)
 Manza.Beneficiaries.create_external_account(client, beneficiary_id, attrs)
 Manza.PayeeTrustRequests.create(client, [external_account_id])
+
+# Webhook deliveries and listen sessions (beta, since 2.1)
+Manza.WebhookDeliveries.list(client, endpoint_id, status: "failed")   # get/2, retry/2; WebhookEndpoints.retry_failed/2
+{:ok, %{body: listener}} = Manza.WebhookListeners.create(client, events: [])
+Manza.WebhookListeners.stream(client, listener, fn event -> ... end)  # {:ok, %Manza.ListenerClosed{}} | {:error, _}
+Manza.WebhookListeners.close(client, listener["id"])
 ```
 
-- Resource modules: `Entity`, `Accounts`, `Customers`, `Invoices`, `PaymentLinks`, `CheckoutSessions`, `WebhookEndpoints`, `Beneficiaries`, `PayeeTrustRequests`, `Payments`, `TransferAuthorizer`, plus the pure `TransferAuthorization` signer and `Webhook` verifier (all under `Manza.`, in `lib/manza/`). `TransferDrafts` is a soft-deprecated alias of `Payments` (`defdelegate`, `@doc deprecated:`, no compile warning) until a later major release
+- Resource modules: `Entity`, `Accounts`, `Customers`, `Invoices`, `PaymentLinks`, `CheckoutSessions`, `WebhookEndpoints`, `WebhookDeliveries`, `WebhookListeners` (beta: REST plus the SSE consumer in `WebhookListenerStream`, which talks to Req directly with `into: :self`, never follows a redirect and reads only the `stream_url`'s path and query on the client's base URL, so the key never leaves the API host), `Beneficiaries`, `PayeeTrustRequests`, `Payments`, `TransferAuthorizer`, plus the pure `TransferAuthorization` signer and `Webhook` verifier and the `WebhookEvents` / `Reversal` name functions (all under `Manza.`, in `lib/manza/`). `TransferDrafts` is a soft-deprecated alias of `Payments` (`defdelegate`, `@doc deprecated:`, no compile warning) until a later major release
 - Tuple returns: `{:ok, %Manza.Response{}}` (body as `response.body`), list calls return `{:ok, %Manza.Page{}}`; errors are `{:error, exception}`
 - `Manza.Page`: cursor-based, hard cap of 100/page (`Manza.Page.max_per_page/0`), `Manza.Page.next/1`
 - **Error model**: one `Manza.Error` struct with a `kind`, not a class hierarchy. Discriminate on `error.kind`, never on `status` or `message`:
-  - kinds: `:authentication` (401), `:forbidden` (403), `:not_found` (404), `:validation` (400, and any other 422), `:plan_limit_reached` (422 of `type` `plan_limit_reached`, since 2.0; carries `limit_kind`, `limit_current`, `limit_max`: the API's `error.kind`, `current`, `max`, renamed because `kind` is the error's category; the other SDKs' `PlanLimitReachedError`), `:conflict` (409, carries `payment_id`), `:rate_limit` (429, carries `retry_after`), `:server` (5xx), `:api` (any other non-2xx)
+  - kinds: `:authentication` (401), `:forbidden` (403; one of `type` `entity_restricted`, since 2.1, stays `:forbidden` and is told apart by `Manza.Error.entity_restricted?/1`: the other SDKs' `EntityRestrictedError` is a forbidden subclass, so a new kind would break a `kind: :forbidden` clause), `:not_found` (404), `:validation` (400, and any other 422), `:plan_limit_reached` (422 of `type` `plan_limit_reached`, since 2.0; carries `limit_kind`, `limit_current`, `limit_max`: the API's `error.kind`, `current`, `max`, renamed because `kind` is the error's category; the other SDKs' `PlanLimitReachedError`), `:conflict` (409, carries `payment_id`), `:rate_limit` (429, carries `retry_after`), `:server` (5xx), `:api` (any other non-2xx)
   - `Manza.ConfigurationError` is the argument error: bad client config, `limit` over 100, a blank authorization signature (all refused before any request)
   - `Manza.ConnectionError` wraps transport failures
   - `Manza.TransferAuthorization` is the exception: it is pure and raises `ArgumentError` on programming mistakes (non-string amount, wrong payee options)
@@ -68,12 +74,13 @@ Manza.PayeeTrustRequests.create(client, [external_account_id])
 
 ## Critical rules
 
+- **The listen stream has no cassette** (VCR cannot record server-sent events). `test/manza/webhook_listener_stream_test.exs` tests it against `test/support/sse_stub_server.ex`, a raw `:gen_tcp` server mirroring manza-ruby's `spec/support/sse_stub_server.rb` (Bypass cannot hang up without answering). Only `webhook_listeners/create` and `close` replay cassettes.
 - **Never call a live Manza API** from tests, scripts or Claude sessions, staging (`https://ma.manza.dev`) included. Tests replay manza-ruby's cassettes only. Live staging calls create real transfers and approval requests for the team. Only manza-ruby records cassettes.
 - **A replay mismatch is a wire-format drift, never a reason to loosen the matcher.** Check, in order: two cassettes sharing method + URI in one test; an authorize cassette without `ignore_signature: true`; a fixture id that drifted from manza-ruby's `spec/support/fixture_ids.rb`. Otherwise fix the SDK, or have manza-ruby re-record and ship a new tag. Never touch a cassette, mock HTTP, or hand-roll a Req call to make a test pass. `scripts/fetch-cassettes.sh` fetches the pinned tag; a failure means the release has no tarball yet or GitHub is flaky (it retries).
 - **`mix format --check-formatted` and `mix test` before every commit.** `scripts/release-check` and CI run the same.
 - **Cassette contract.**
   - Cassettes come from the manza-ruby release pinned in `scripts/fetch-cassettes.sh` (`PINNED_TAG`, `cassettes-vX.Y.Z.tar.gz`; bump it on purpose), extracted to `testdata/cassettes/` (gitignored). They are recorded against `https://ma.manza.dev`.
-  - Load **one cassette per test**: `payments/authorize` vs `authorize_same_key`, `payments/create` vs `create_duplicate` vs `create_invalid_transfer_method`, `invoices/create` vs `create_without_account` vs `create_invalid_generate_payment_link`, and `beneficiaries/get_external_account` vs `get_external_account_trusted` share method + URI, and the first matching interaction wins.
+  - Load **one cassette per test**: `payments/authorize` vs `authorize_same_key`, `payments/create` vs `create_duplicate` vs `create_invalid_transfer_method`, `invoices/create` vs `create_without_account` vs `create_invalid_generate_payment_link` vs `create_long_reference`, `webhook_listeners/create` vs `close`, and `beneficiaries/get_external_account` vs `get_external_account_trusted` share method + URI, and the first matching interaction wins.
   - The four authorize cassettes (`payments/authorize`, `authorize_same_key`, `authorize_bad_signature`, `authorize_new_payee`) are loaded with `ignore_signature: true`: they match the body minus `signature` (the recorded one is scrubbed to `<SIGNATURE>`).
   - Every other body is matched semantically: method + path + query (host ignored) + JSON bodies decoded and compared as terms (key order and whitespace never matter); non-JSON bodies compare byte-for-byte.
   - Cassette responses carry no `Content-Length`.
@@ -162,7 +169,7 @@ Commands are the ones in `.github/workflows/ci.yml` (CI sets `MIX_ENV=test`):
 ```bash
 # One-time setup
 export MIX_ENV=test
-scripts/fetch-cassettes.sh          # the pinned manza-ruby tarball (v2.0.0) -> testdata/cassettes/
+scripts/fetch-cassettes.sh          # the pinned manza-ruby tarball (v2.1.0) -> testdata/cassettes/
 scripts/fetch-cassettes.sh v1.0.1   # or another tag
 mix deps.get
 
